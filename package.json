@@ -1,7 +1,7 @@
 {
-  "name": "yt-mcp",
-  "version": "1.0.0",
-  "description": "YouTube Learning Path Generator MCP Server with MVC Architecture",
+  "name": "learnflow-ai",
+  "version": "2.0.0",
+  "description": "LearnFlow AI - Your AI-Powered Learning Companion | Learn. Build. Play. Free YouTube-based learning with Claude AI integration.",
   "main": "index.js",
   "type": "module",
   "scripts": {
@@ -10,14 +10,29 @@
     "api": "node api-server.js",
     "api:dev": "node --watch api-server.js"
   },
-  "keywords": ["mcp", "youtube", "learning", "mvc"],
-  "author": "Shalin",
-  "license": "ISC",
+  "keywords": [
+    "mcp",
+    "youtube",
+    "learning",
+    "ai",
+    "claude",
+    "education",
+    "curriculum",
+    "tutorials",
+    "learnflow",
+    "free-learning"
+  ],
+  "author": "Shalin Shah",
+  "license": "MIT",
   "dependencies": {
+    "@distube/ytdl-core": "^4.16.12",
     "@modelcontextprotocol/sdk": "^1.0.4",
     "axios": "^1.7.9",
+    "cors": "^2.8.5",
     "express": "^4.18.2",
+    "node-fetch": "^3.3.2",
+    "puppeteer-core": "^24.36.0",
     "swagger-ui-express": "^5.0.0",
-    "cors": "^2.8.5"
+    "youtube-transcript": "^1.2.1"
   }
 }
