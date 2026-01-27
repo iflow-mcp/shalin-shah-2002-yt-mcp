@@ -513,11 +513,11 @@ app.get('/health', (req, res) => {
 app.post('/api/learning-path', async (req, res) => {
   try {
     const result = await learningPathController.generatePath(req.body);
-    
+
     if (result.error) {
       return res.status(result.type === 'ValidationError' ? 400 : 404).json(result);
     }
-    
+
     res.json(result);
   } catch (error) {
     res.status(500).json({
@@ -544,11 +544,11 @@ app.get('/api/learning-path/available', (req, res) => {
 app.get('/api/learning-path/info/:goal', (req, res) => {
   try {
     const result = learningPathController.getPathInfo(req.params.goal);
-    
+
     if (result.error) {
       return res.status(404).json(result);
     }
-    
+
     res.json(result);
   } catch (error) {
     res.status(500).json({
@@ -563,11 +563,11 @@ app.get('/api/learning-path/info/:goal', (req, res) => {
 app.post('/api/youtube/search', async (req, res) => {
   try {
     const result = await youtubeController.searchVideos(req.body);
-    
+
     if (result.error) {
       return res.status(400).json(result);
     }
-    
+
     res.json(result);
   } catch (error) {
     res.status(500).json({
@@ -581,11 +581,11 @@ app.post('/api/youtube/search', async (req, res) => {
 app.get('/api/youtube/video/:videoId', async (req, res) => {
   try {
     const result = await youtubeController.getVideoById(req.params.videoId);
-    
+
     if (result.error) {
       return res.status(result.type === 'NotFoundError' ? 404 : 400).json(result);
     }
-    
+
     res.json(result);
   } catch (error) {
     res.status(500).json({
@@ -599,11 +599,11 @@ app.get('/api/youtube/video/:videoId', async (req, res) => {
 app.get('/api/youtube/channel/:channelId', async (req, res) => {
   try {
     const result = await youtubeController.getChannelInfo(req.params.channelId);
-    
+
     if (result.error) {
       return res.status(result.type === 'NotFoundError' ? 404 : 400).json(result);
     }
-    
+
     res.json(result);
   } catch (error) {
     res.status(500).json({

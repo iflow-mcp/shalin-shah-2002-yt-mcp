@@ -60,7 +60,7 @@ export class YouTubeController {
 
     try {
       const videoDetails = await this.service.getVideoDetails([videoId]);
-      
+
       if (videoDetails.length === 0) {
         return ErrorHandler.createNotFoundError("Video");
       }
@@ -81,7 +81,7 @@ export class YouTubeController {
 
     try {
       const channelInfo = await this.service.getChannelInfo(channelId);
-      
+
       if (!channelInfo) {
         return ErrorHandler.createNotFoundError("Channel");
       }
@@ -350,4 +350,7 @@ export class YouTubeController {
       return ErrorHandler.handle(error, "YouTubeController.getFullTranscript");
     }
   }
+
+
 }
+

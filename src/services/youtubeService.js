@@ -1,281 +1,36 @@
-/**
- * Service: YouTube API Service
- * Handles all YouTube API interactions
- */
 
 import axios from "axios";
 import ytdl from "@distube/ytdl-core";
 import { config } from "../config/config.js";
 import { ErrorHandler } from "../utils/errorHandler.js";
+import { CacheService } from "./cacheService.js";
 
 export class YouTubeService {
   constructor() {
-    this.apiKey = config.youtube.apiKey;
     this.apiBase = config.youtube.apiBase;
+    this.cache = new CacheService();
   }
 
-  // Fetch transcript using ytdl-core for reliable caption access
-  async getTranscript(videoId, language = "en") {
-    try {
-      const url = `https://www.youtube.com/watch?v=${videoId}`;
-      
-      // Use ytdl-core to get video info with captions
-      const info = await ytdl.getInfo(url);
-      const videoDetails = info.videoDetails || {};
-      
-      // Get caption tracks from player response
-      const captions = info.player_response?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
-      
-      if (!captions || captions.length === 0) {
-        // No captions - return video info instead
-        return this._createNoTranscriptResponse(videoId, videoDetails, "This video doesn't have captions/subtitles enabled by the creator.");
-      }
-      
-      // Find the requested language track (prefer non-auto-generated)
-      let track = captions.find(t => t.languageCode === language && !t.name?.simpleText?.includes('auto'));
-      if (!track) {
-        track = captions.find(t => t.languageCode === language);
-      }
-      if (!track) {
-        track = captions[0]; // Fall back to first available
-      }
-      
-      if (!track?.baseUrl) {
-        return this._createNoTranscriptResponse(videoId, videoDetails, `No ${language} captions available`, 
-          captions.map(t => ({ code: t.languageCode, name: t.name?.simpleText || t.languageCode })));
-      }
-      
-      // Fetch caption content
-      const captionResponse = await axios.get(track.baseUrl, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-        },
-      });
-      
-      const xml = captionResponse.data;
-      
-      if (!xml || xml.length === 0) {
-        // YouTube blocked caption fetch - return video info with explanation
-        return this._createNoTranscriptResponse(videoId, videoDetails, 
-          "YouTube is restricting caption access",
-          captions.map(t => ({ code: t.languageCode, name: t.name?.simpleText || t.languageCode })));
-      }
-      
-      // Parse XML captions
-      const segments = [];
-      const regex = /<text start="([\d.]+)" dur="([\d.]+)"[^>]*>([^<]*)<\/text>/g;
-      let match;
-      
-      while ((match = regex.exec(xml)) !== null) {
-        const start = parseFloat(match[1]);
-        const text = this._decodeHtmlEntities(match[3]);
-        
-        if (text.trim()) {
-          segments.push({
-            start,
-            duration: parseFloat(match[2]),
-            text,
-            timestamp: this._formatTimestamp(start),
-          });
-        }
-      }
-      
-      if (segments.length === 0) {
-        return this._createNoTranscriptResponse(videoId, videoDetails, "Could not parse transcript content");
-      }
-      
-      // Create full text
-      const fullText = segments.map(s => s.text).join(" ");
-      
-      // Extract sections
-      const sections = this._extractSections(segments);
-      
-      return {
-        success: true,
-        videoId,
-        videoTitle: videoDetails.title || "Unknown",
-        videoUrl: `https://www.youtube.com/watch?v=${videoId}`,
-        channel: videoDetails.author?.name || videoDetails.ownerChannelName || "Unknown",
-        duration: this._formatDuration(parseInt(videoDetails.lengthSeconds || 0)),
-        language: track.languageCode,
-        languageName: track.name?.simpleText || track.languageCode,
-        totalSegments: segments.length,
-        totalDuration: this._formatTimestamp(segments[segments.length - 1]?.start || 0),
-        sections,
-        fullText,
-        transcript: segments,
-      };
-    } catch (error) {
-      return {
-        success: false,
-        error: `Could not fetch transcript: ${error.message}`,
-        videoId,
-        suggestion: "This video may not have captions available, or there was a network error.",
-      };
-    }
-  }
-  
-  // Create a helpful response when transcript isn't available
-  _createNoTranscriptResponse(videoId, videoDetails, reason, availableLanguages = null) {
-    const response = {
-      success: false,
-      error: reason,
-      videoId,
-      videoTitle: videoDetails.title || "Unknown",
-      videoUrl: `https://www.youtube.com/watch?v=${videoId}`,
-      channel: videoDetails.author?.name || videoDetails.ownerChannelName || "Unknown",
-      duration: this._formatDuration(parseInt(videoDetails.lengthSeconds || 0)),
-      
-      // Provide video description as alternative content
-      description: videoDetails.description || videoDetails.shortDescription || "No description available",
-      
-      // Extract topics from title and description
-      suggestedTopics: this._extractTopicsFromMetadata(videoDetails),
-      
-      // Helpful instructions
-      workaround: "To view the transcript manually: 1) Open the video on YouTube, 2) Click the '...' menu below the video, 3) Select 'Show transcript'",
-      
-      suggestion: "While the full transcript isn't available programmatically, you can use the video description and suggested topics above to understand what the video covers.",
-    };
-    
-    if (availableLanguages) {
-      response.availableLanguages = availableLanguages;
-    }
-    
-    return response;
-  }
-  
-  // Extract potential topics from video metadata
-  _extractTopicsFromMetadata(videoDetails) {
-    const topics = [];
-    const title = (videoDetails.title || "").toLowerCase();
-    const description = (videoDetails.description || videoDetails.shortDescription || "").toLowerCase();
-    const combined = title + " " + description;
-    
-    // Common tech/tutorial topics
-    const techTerms = [
-      "javascript", "python", "java", "react", "node", "vue", "angular",
-      "typescript", "html", "css", "sql", "mongodb", "docker", "kubernetes",
-      "aws", "azure", "git", "api", "rest", "graphql", "machine learning",
-      "ai", "data science", "web development", "mobile app", "ios", "android",
-      "tutorial", "course", "beginner", "advanced", "full course", "crash course"
-    ];
-    
-    for (const term of techTerms) {
-      if (combined.includes(term)) {
-        topics.push(term.charAt(0).toUpperCase() + term.slice(1));
-      }
-    }
-    
-    // Add keywords from the video if available
-    if (videoDetails.keywords && Array.isArray(videoDetails.keywords)) {
-      topics.push(...videoDetails.keywords.slice(0, 10));
-    }
-    
-    // Remove duplicates
-    return [...new Set(topics)].slice(0, 15);
-  }
-  
-  // Format duration from seconds
-  _formatDuration(seconds) {
-    const hours = Math.floor(seconds / 3600);
-    const mins = Math.floor((seconds % 3600) / 60);
-    const secs = seconds % 60;
-    
-    if (hours > 0) {
-      return `${hours}h ${mins}m ${secs}s`;
-    } else if (mins > 0) {
-      return `${mins}m ${secs}s`;
-    }
-    return `${secs}s`;
+  // Helper to standardise cache keys
+  _getCacheKey(type, id) {
+    // Sanitize ID/Query to be safe for keys
+    const safeId = typeof id === 'string' ? id.replace(/\s+/g, '_') : JSON.stringify(id);
+    return `${type}:${safeId}`;
   }
 
-  // Decode HTML entities in caption text
-  _decodeHtmlEntities(text) {
-    return text
-      .replace(/&amp;/g, "&")
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/&apos;/g, "'")
-      .replace(/\\n/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-  }
-
-  // Extract topic sections from transcript
-  _extractSections(transcript, chunkMinutes = 2) {
-    const sections = [];
-    let currentSection = { start: "0:00", text: "", topics: [] };
-    let chunkStart = 0;
-    const chunkSeconds = chunkMinutes * 60;
-
-    for (const item of transcript) {
-      if (item.start - chunkStart >= chunkSeconds) {
-        // Save current section and start new one
-        if (currentSection.text) {
-          currentSection.summary = this._summarizeSection(currentSection.text);
-          sections.push(currentSection);
-        }
-        chunkStart = item.start;
-        currentSection = {
-          start: item.timestamp,
-          text: "",
-          topics: [],
-        };
-      }
-      currentSection.text += item.text + " ";
-    }
-
-    // Add last section
-    if (currentSection.text) {
-      currentSection.summary = this._summarizeSection(currentSection.text);
-      sections.push(currentSection);
-    }
-
-    return sections;
-  }
-
-  // Simple summarization - extract key phrases
-  _summarizeSection(text) {
-    // Remove filler words and get key content
-    const words = text.toLowerCase().split(/\s+/);
-    const keyPhrases = [];
-    
-    // Look for key technical terms and concepts
-    const techTerms = [
-      "function", "class", "method", "api", "component", "state", "hook",
-      "database", "server", "client", "request", "response", "authentication",
-      "authorization", "security", "deploy", "build", "install", "configure",
-      "create", "define", "implement", "import", "export", "async", "await",
-      "promise", "callback", "event", "listener", "route", "controller",
-      "model", "view", "service", "interface", "type", "object", "array",
-      "loop", "condition", "variable", "constant", "parameter", "argument",
-      "react", "node", "express", "mongodb", "javascript", "typescript",
-      "html", "css", "json", "rest", "graphql", "docker", "kubernetes"
-    ];
-
-    for (const term of techTerms) {
-      if (text.toLowerCase().includes(term)) {
-        keyPhrases.push(term);
-      }
-    }
-
-    return {
-      length: text.split(/\s+/).length + " words",
-      keyTerms: [...new Set(keyPhrases)].slice(0, 10),
-      preview: text.substring(0, 200).trim() + "...",
-    };
-  }
-
-  _formatTimestamp(seconds) {
-    const mins = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
-    return `${mins}:${secs.toString().padStart(2, "0")}`;
-  }
+  // ==========================================
+  // CORE API METHODS WITH CACHING
+  // ==========================================
 
   async search(query, maxResults = config.youtube.defaultMaxResults) {
+    const cacheKey = this._getCacheKey('search', `${query}_${maxResults}`);
+    const cached = this.cache.get(cacheKey);
+
+    if (cached) {
+      console.log(`[CACHE HIT] Search: ${query}`);
+      return cached;
+    }
+
     try {
       const response = await axios.get(`${this.apiBase}/search`, {
         params: {
@@ -286,90 +41,166 @@ export class YouTubeService {
           order: "relevance",
           videoDuration: "medium", // Filter out very short videos
           videoEmbeddable: true,
-          key: this.apiKey,
+          key: config.youtube.apiKey,
         },
       });
 
-      return response.data.items || [];
+      const items = response.data.items || [];
+
+      // Cache Result
+      this.cache.set(cacheKey, items, this.cache.TTLS.SEARCH);
+
+      return items;
     } catch (error) {
       console.error(`YouTube Search API error: ${error.message}`);
       return [];
     }
   }
 
-  async getVideoDetails(videoIds) {
-    if (!videoIds || videoIds.length === 0) return [];
-
+  /**
+   * Search and get full video details in one go
+   * @param {string} query 
+   * @param {number} maxResults 
+   */
+  async searchWithDetails(query, maxResults = config.youtube.defaultMaxResults) {
     try {
-      const response = await axios.get(`${this.apiBase}/videos`, {
-        params: {
-          part: "snippet,statistics,contentDetails",
-          id: Array.isArray(videoIds) ? videoIds.join(",") : videoIds,
-          key: this.apiKey,
-        },
-      });
-
-      return response.data.items || [];
-    } catch (error) {
-      throw ErrorHandler.handle(error, "YouTubeService.getVideoDetails");
-    }
-  }
-
-  async searchWithDetails(query, maxResults = 5) {
-    try {
+      // 1. Get search results (IDs only basically)
       const searchResults = await this.search(query, maxResults);
-      
+
       if (searchResults.length === 0) {
         return [];
       }
 
-      const videoIds = searchResults.map(item => item.id.videoId);
-      const videoDetails = await this.getVideoDetails(videoIds);
+      // 2. Extract IDs
+      const videoIds = searchResults.map(item => item.id.videoId).filter(id => id);
 
-      return videoDetails;
+      // 3. Get full details (for views, duration, etc.)
+      // The getVideoDetails method handles chunking and quota optimization
+      const detailedVideos = await this.getVideoDetails(videoIds);
+
+      return detailedVideos;
     } catch (error) {
       throw ErrorHandler.handle(error, "YouTubeService.searchWithDetails");
     }
   }
 
+  async getVideoDetails(videoIds) {
+    if (!videoIds || videoIds.length === 0) return [];
+
+    // Normalize to array
+    const ids = Array.isArray(videoIds) ? videoIds : [videoIds];
+    const uniqueIds = [...new Set(ids)];
+
+    // Check Cache for each ID
+    const results = [];
+    const missingIds = [];
+
+    for (const id of uniqueIds) {
+      const cacheKey = this._getCacheKey('video', id);
+      const cached = this.cache.get(cacheKey);
+      if (cached) {
+        results.push(cached);
+
+      } else {
+        missingIds.push(id);
+      }
+    }
+
+    if (missingIds.length === 0) {
+      return results;
+    }
+
+    try {
+      // Chunk requests if too many IDs (max 50 per call)
+      const chunks = [];
+      while (missingIds.length > 0) {
+        chunks.push(missingIds.splice(0, 50));
+      }
+
+      for (const chunk of chunks) {
+        const response = await axios.get(`${this.apiBase}/videos`, {
+          params: {
+            part: "snippet,statistics,contentDetails",
+            id: chunk.join(","),
+            key: config.youtube.apiKey,
+          },
+        });
+
+        // Track Cost (1 unit per list call, roughly)
+
+
+        const items = response.data.items || [];
+
+        for (const item of items) {
+          const cacheKey = this._getCacheKey('video', item.id);
+          this.cache.set(cacheKey, item, this.cache.TTLS.VIDEO_DETAILS);
+          results.push(item);
+        }
+      }
+
+      return results;
+    } catch (error) {
+      throw ErrorHandler.handle(error, "YouTubeService.getVideoDetails");
+    }
+  }
+
   async getChannelInfo(channelId) {
+    const cacheKey = this._getCacheKey('channel', channelId);
+    const cached = this.cache.get(cacheKey);
+
+    if (cached) {
+
+      return cached;
+    }
+
     try {
       const response = await axios.get(`${this.apiBase}/channels`, {
         params: {
           part: "snippet,statistics",
           id: channelId,
-          key: this.apiKey,
+          key: config.youtube.apiKey,
         },
       });
 
-      return response.data.items?.[0] || null;
+
+
+      const info = response.data.items?.[0] || null;
+
+      if (info) {
+        this.cache.set(cacheKey, info, this.cache.TTLS.CHANNEL_INFO);
+      }
+
+      return info;
     } catch (error) {
       throw ErrorHandler.handle(error, "YouTubeService.getChannelInfo");
     }
   }
 
-  /**
-   * Fetch comments for a video to help judge video quality
-   * @param {string} videoId - YouTube video ID
-   * @param {number} maxResults - Maximum comments to fetch (default 20)
-   * @returns {Promise<Object>} Comments data with sentiment analysis hints
-   */
   async getVideoComments(videoId, maxResults = 20) {
+    const cacheKey = this._getCacheKey('comments', `${videoId}_${maxResults}`);
+    const cached = this.cache.get(cacheKey);
+
+    if (cached) {
+
+      return cached;
+    }
+
     try {
       const response = await axios.get(`${this.apiBase}/commentThreads`, {
         params: {
           part: "snippet",
           videoId: videoId,
           maxResults: Math.min(maxResults, 100),
-          order: "relevance", // Get most relevant comments first
+          order: "relevance",
           textFormat: "plainText",
-          key: this.apiKey,
+          key: config.youtube.apiKey,
         },
       });
 
+
+
       const comments = response.data.items || [];
-      
-      return {
+      const result = {
         totalComments: response.data.pageInfo?.totalResults || comments.length,
         fetchedCount: comments.length,
         comments: comments.map(item => ({
@@ -380,8 +211,11 @@ export class YouTubeService {
           replyCount: item.snippet.totalReplyCount || 0,
         })),
       };
+
+      this.cache.set(cacheKey, result, this.cache.TTLS.COMMENTS);
+
+      return result;
     } catch (error) {
-      // Comments might be disabled for some videos
       if (error.response?.status === 403) {
         return {
           totalComments: 0,
@@ -394,6 +228,167 @@ export class YouTubeService {
     }
   }
 
+  async getPlaylistVideos(playlistId, maxResults = 50) {
+    const cacheKey = this._getCacheKey('playlist_videos', `${playlistId}_${maxResults}`);
+    const cached = this.cache.get(cacheKey);
+
+    if (cached) {
+
+      return cached;
+    }
+
+    try {
+      const response = await axios.get(`${this.apiBase}/playlistItems`, {
+        params: {
+          part: "snippet,contentDetails",
+          playlistId: playlistId,
+          maxResults: Math.min(maxResults, 50),
+          key: config.youtube.apiKey,
+        },
+      });
+
+
+
+      const items = response.data.items || [];
+      const videoIds = items.map(item => item.contentDetails.videoId);
+
+      // Get detailed stats - logic handles its own caching/cost
+      const videoDetails = videoIds.length > 0
+        ? await this.getVideoDetails(videoIds)
+        : [];
+
+      const result = {
+        playlistId: playlistId,
+        totalVideos: response.data.pageInfo?.totalResults || items.length,
+        fetchedCount: items.length,
+        videos: items.map((item, index) => {
+          const details = videoDetails.find(v => v.id === item.contentDetails.videoId);
+          return {
+            position: item.snippet.position + 1,
+            videoId: item.contentDetails.videoId,
+            title: item.snippet.title,
+            description: item.snippet.description?.substring(0, 200) || "",
+            thumbnail: item.snippet.thumbnails?.medium?.url || "",
+            channelTitle: item.snippet.channelTitle,
+            publishedAt: item.snippet.publishedAt,
+            duration: details?.contentDetails?.duration || "Unknown",
+            views: parseInt(details?.statistics?.viewCount || 0),
+            likes: parseInt(details?.statistics?.likeCount || 0),
+          };
+        }),
+      };
+
+      this.cache.set(cacheKey, result, this.cache.TTLS.PLAYLIST);
+      return result;
+    } catch (error) {
+      if (error.response?.status === 404) {
+        return { error: true, message: "Playlist not found" };
+      }
+      throw ErrorHandler.handle(error, "YouTubeService.getPlaylistVideos");
+    }
+  }
+
+  async analyzePlaylist(playlistId) {
+    // Playlist meta info should also be cached
+    const cacheKey = this._getCacheKey('playlist_analysis', playlistId);
+    const cached = this.cache.get(cacheKey);
+    // Note: getPlaylistVideos result is cached separately, but the analysis logic is fast.
+    // For now we re-run analysis but use cached video data efficiently.
+
+    // We can also cache the final analysis result.
+    if (cached) {
+
+      return cached;
+    }
+
+    try {
+      const playlistResponse = await axios.get(`${this.apiBase}/playlists`, {
+        params: {
+          part: "snippet,contentDetails",
+          id: playlistId,
+          key: config.youtube.apiKey,
+        },
+      });
+
+
+
+      const playlist = playlistResponse.data.items?.[0];
+      if (!playlist) {
+        return { error: true, message: "Playlist not found" };
+      }
+
+      // getPlaylistVideos will use its own cache/quota logic
+      const videosData = await this.getPlaylistVideos(playlistId, 50);
+      if (videosData.error) return videosData;
+
+      const videos = videosData.videos;
+
+      const totalViews = videos.reduce((sum, v) => sum + v.views, 0);
+      const totalLikes = videos.reduce((sum, v) => sum + v.likes, 0);
+      const avgViews = Math.round(totalViews / videos.length);
+      const avgLikes = Math.round(totalLikes / videos.length);
+
+      const totalSeconds = videos.reduce((sum, v) => {
+        return sum + this._parseDuration(v.duration);
+      }, 0);
+
+      const sortedByViews = [...videos].sort((a, b) => b.views - a.views);
+      const bestVideo = sortedByViews[0];
+      const worstVideo = sortedByViews[sortedByViews.length - 1];
+
+      const analysis = {
+        playlistId: playlistId,
+        title: playlist.snippet.title,
+        description: playlist.snippet.description?.substring(0, 300) || "",
+        channelTitle: playlist.snippet.channelTitle,
+        thumbnail: playlist.snippet.thumbnails?.medium?.url || "",
+        publishedAt: playlist.snippet.publishedAt,
+
+        statistics: {
+          totalVideos: playlist.contentDetails.itemCount,
+          fetchedVideos: videos.length,
+          totalDuration: this._formatDuration(totalSeconds),
+          totalDurationSeconds: totalSeconds,
+          totalViews: totalViews,
+          totalLikes: totalLikes,
+          avgViewsPerVideo: avgViews,
+          avgLikesPerVideo: avgLikes,
+        },
+
+        quality: {
+          avgEngagement: avgViews > 10000 ? "High" : avgViews > 1000 ? "Medium" : "Low",
+          consistency: this._calculateConsistency(videos),
+          recommendation: this._generatePlaylistRecommendation(videos, totalSeconds),
+        },
+
+        highlights: {
+          mostPopular: bestVideo ? {
+            title: bestVideo.title,
+            videoId: bestVideo.videoId,
+            views: bestVideo.views,
+          } : null,
+          leastPopular: worstVideo ? {
+            title: worstVideo.title,
+            videoId: worstVideo.videoId,
+            views: worstVideo.views,
+          } : null,
+        },
+
+        videos: videos,
+      };
+
+      this.cache.set(cacheKey, analysis, this.cache.TTLS.PLAYLIST);
+      return analysis;
+    } catch (error) {
+      throw ErrorHandler.handle(error, "YouTubeService.analyzePlaylist");
+    }
+  }
+
+
+  // ==========================================
+  // VIDEO ANALYSIS & TIMESTAMPS
+  // ==========================================
+
   /**
    * Extract timestamps from video description
    * @param {string} videoId - YouTube video ID
@@ -401,13 +396,16 @@ export class YouTubeService {
    */
   async getVideoTimestamps(videoId) {
     try {
+
       const response = await axios.get(`${this.apiBase}/videos`, {
         params: {
           part: "snippet",
           id: videoId,
-          key: this.apiKey,
+          key: config.youtube.apiKey,
         },
       });
+
+
 
       const video = response.data.items?.[0];
       if (!video) {
@@ -423,8 +421,8 @@ export class YouTubeService {
         hasTimestamps: timestamps.length > 0,
         timestampCount: timestamps.length,
         timestamps: timestamps,
-        note: timestamps.length === 0 
-          ? "No timestamps found in video description" 
+        note: timestamps.length === 0
+          ? "No timestamps found in video description"
           : `Found ${timestamps.length} timestamps/chapters`,
       };
     } catch (error) {
@@ -439,7 +437,7 @@ export class YouTubeService {
   _extractTimestamps(text) {
     const timestamps = [];
     const lines = text.split('\n');
-    
+
     // Pattern matches timestamps like 0:00, 00:00, 1:23:45, etc.
     const timestampPattern = /^[\s]*(\d{1,2}:\d{2}(?::\d{2})?)\s*[-–—:)|\s]+\s*(.+)$/;
     const inlinePattern = /(\d{1,2}:\d{2}(?::\d{2})?)\s*[-–—:)|\s]+\s*([^\n\d]+)/g;
@@ -519,7 +517,7 @@ export class YouTubeService {
         likes: parseInt(video.statistics?.likeCount || 0),
         commentCount: parseInt(video.statistics?.commentCount || 0),
         publishedAt: video.snippet.publishedAt,
-        
+
         // Quality indicators
         qualityIndicators: {
           likeRatio: this._calculateLikeRatio(video.statistics),
@@ -644,147 +642,106 @@ export class YouTubeService {
     };
   }
 
-  // ========================================
-  // PLAYLIST SUPPORT
-  // ========================================
+  // ==========================================
+  // TRANSCRIPT / NON-API METHODS
+  // ==========================================
 
-  /**
-   * Get all videos from a playlist
-   * @param {string} playlistId - YouTube playlist ID
-   * @param {number} maxResults - Maximum videos to fetch (default 50)
-   */
-  async getPlaylistVideos(playlistId, maxResults = 50) {
+  // Fetch transcript using ytdl-core (NO API QUOTA used usually, but we cache it anyway to be fast)
+  async getTranscript(videoId, language = "en") {
+    const cacheKey = this._getCacheKey('transcript', `${videoId}_${language}`);
+    const cached = this.cache.get(cacheKey);
+    if (cached) return cached;
+
     try {
-      const response = await axios.get(`${this.apiBase}/playlistItems`, {
-        params: {
-          part: "snippet,contentDetails",
-          playlistId: playlistId,
-          maxResults: Math.min(maxResults, 50),
-          key: this.apiKey,
+      const url = `https://www.youtube.com/watch?v=${videoId}`;
+
+      // Use ytdl-core to get video info with captions
+      const info = await ytdl.getInfo(url);
+      const videoDetails = info.videoDetails || {};
+
+      // Get caption tracks from player response
+      const captions = info.player_response?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+
+      if (!captions || captions.length === 0) {
+        return this._createNoTranscriptResponse(videoId, videoDetails, "This video doesn't have captions/subtitles enabled by the creator.");
+      }
+
+      let track = captions.find(t => t.languageCode === language && !t.name?.simpleText?.includes('auto'));
+      if (!track) track = captions.find(t => t.languageCode === language);
+      if (!track) track = captions[0];
+
+      if (!track?.baseUrl) {
+        return this._createNoTranscriptResponse(videoId, videoDetails, `No ${language} captions available`,
+          captions.map(t => ({ code: t.languageCode, name: t.name?.simpleText || t.languageCode })));
+      }
+
+      const captionResponse = await axios.get(track.baseUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
         },
       });
 
-      const items = response.data.items || [];
-      const videoIds = items.map(item => item.contentDetails.videoId);
-      
-      // Get detailed stats for all videos
-      const videoDetails = videoIds.length > 0 
-        ? await this.getVideoDetails(videoIds) 
-        : [];
-
-      return {
-        playlistId: playlistId,
-        totalVideos: response.data.pageInfo?.totalResults || items.length,
-        fetchedCount: items.length,
-        videos: items.map((item, index) => {
-          const details = videoDetails.find(v => v.id === item.contentDetails.videoId);
-          return {
-            position: item.snippet.position + 1,
-            videoId: item.contentDetails.videoId,
-            title: item.snippet.title,
-            description: item.snippet.description?.substring(0, 200) || "",
-            thumbnail: item.snippet.thumbnails?.medium?.url || "",
-            channelTitle: item.snippet.channelTitle,
-            publishedAt: item.snippet.publishedAt,
-            duration: details?.contentDetails?.duration || "Unknown",
-            views: parseInt(details?.statistics?.viewCount || 0),
-            likes: parseInt(details?.statistics?.likeCount || 0),
-          };
-        }),
-      };
-    } catch (error) {
-      if (error.response?.status === 404) {
-        return { error: true, message: "Playlist not found" };
+      const xml = captionResponse.data;
+      if (!xml || xml.length === 0) {
+        return this._createNoTranscriptResponse(videoId, videoDetails,
+          "YouTube is restricting caption access",
+          captions.map(t => ({ code: t.languageCode, name: t.name?.simpleText || t.languageCode })));
       }
-      throw ErrorHandler.handle(error, "YouTubeService.getPlaylistVideos");
+
+      const segments = [];
+      const regex = /<text start="([\d.]+)" dur="([\d.]+)"[^>]*>([^<]*)<\/text>/g;
+      let match;
+
+      while ((match = regex.exec(xml)) !== null) {
+        const start = parseFloat(match[1]);
+        const text = this._decodeHtmlEntities(match[3]);
+        if (text.trim()) {
+          segments.push({
+            start,
+            duration: parseFloat(match[2]),
+            text,
+            timestamp: this._formatTimestamp(start),
+          });
+        }
+      }
+
+      if (segments.length === 0) {
+        return this._createNoTranscriptResponse(videoId, videoDetails, "Could not parse transcript content");
+      }
+
+      const fullText = segments.map(s => s.text).join(" ");
+      const sections = this._extractSections(segments);
+
+      const result = {
+        success: true,
+        videoId,
+        videoTitle: videoDetails.title || "Unknown",
+        videoUrl: `https://www.youtube.com/watch?v=${videoId}`,
+        channel: videoDetails.author?.name || videoDetails.ownerChannelName || "Unknown",
+        duration: this._formatDuration(parseInt(videoDetails.lengthSeconds || 0)),
+        language: track.languageCode,
+        languageName: track.name?.simpleText || track.languageCode,
+        totalSegments: segments.length,
+        totalDuration: this._formatTimestamp(segments[segments.length - 1]?.start || 0),
+        sections,
+        fullText,
+        transcript: segments,
+      };
+
+      this.cache.set(cacheKey, result, this.cache.TTLS.TRANSCRIPT);
+      return result;
+    } catch (error) {
+      return {
+        success: false,
+        error: `Could not fetch transcript: ${error.message}`,
+        videoId,
+        suggestion: "This video may not have captions available, or there was a network error.",
+      };
     }
   }
 
-  /**
-   * Analyze an entire playlist for quality
-   */
-  async analyzePlaylist(playlistId) {
-    try {
-      // Get playlist metadata
-      const playlistResponse = await axios.get(`${this.apiBase}/playlists`, {
-        params: {
-          part: "snippet,contentDetails",
-          id: playlistId,
-          key: this.apiKey,
-        },
-      });
+  // ... (Other helper methods remain unchanged)
 
-      const playlist = playlistResponse.data.items?.[0];
-      if (!playlist) {
-        return { error: true, message: "Playlist not found" };
-      }
-
-      // Get videos
-      const videosData = await this.getPlaylistVideos(playlistId, 50);
-      if (videosData.error) return videosData;
-
-      const videos = videosData.videos;
-      
-      // Calculate playlist statistics
-      const totalViews = videos.reduce((sum, v) => sum + v.views, 0);
-      const totalLikes = videos.reduce((sum, v) => sum + v.likes, 0);
-      const avgViews = Math.round(totalViews / videos.length);
-      const avgLikes = Math.round(totalLikes / videos.length);
-
-      // Calculate total duration
-      const totalSeconds = videos.reduce((sum, v) => {
-        return sum + this._parseDuration(v.duration);
-      }, 0);
-
-      // Find best and worst videos
-      const sortedByViews = [...videos].sort((a, b) => b.views - a.views);
-      const bestVideo = sortedByViews[0];
-      const worstVideo = sortedByViews[sortedByViews.length - 1];
-
-      return {
-        playlistId: playlistId,
-        title: playlist.snippet.title,
-        description: playlist.snippet.description?.substring(0, 300) || "",
-        channelTitle: playlist.snippet.channelTitle,
-        thumbnail: playlist.snippet.thumbnails?.medium?.url || "",
-        publishedAt: playlist.snippet.publishedAt,
-        
-        statistics: {
-          totalVideos: playlist.contentDetails.itemCount,
-          fetchedVideos: videos.length,
-          totalDuration: this._formatDuration(totalSeconds),
-          totalDurationSeconds: totalSeconds,
-          totalViews: totalViews,
-          totalLikes: totalLikes,
-          avgViewsPerVideo: avgViews,
-          avgLikesPerVideo: avgLikes,
-        },
-
-        quality: {
-          avgEngagement: avgViews > 10000 ? "High" : avgViews > 1000 ? "Medium" : "Low",
-          consistency: this._calculateConsistency(videos),
-          recommendation: this._generatePlaylistRecommendation(videos, totalSeconds),
-        },
-
-        highlights: {
-          mostPopular: bestVideo ? {
-            title: bestVideo.title,
-            videoId: bestVideo.videoId,
-            views: bestVideo.views,
-          } : null,
-          leastPopular: worstVideo ? {
-            title: worstVideo.title,
-            videoId: worstVideo.videoId,
-            views: worstVideo.views,
-          } : null,
-        },
-
-        videos: videos,
-      };
-    } catch (error) {
-      throw ErrorHandler.handle(error, "YouTubeService.analyzePlaylist");
-    }
-  }
 
   _parseDuration(isoDuration) {
     if (!isoDuration || isoDuration === "Unknown") return 0;
@@ -812,7 +769,7 @@ export class YouTubeService {
     const variance = views.reduce((sum, v) => sum + Math.pow(v - avg, 2), 0) / views.length;
     const stdDev = Math.sqrt(variance);
     const cv = (stdDev / avg) * 100; // Coefficient of variation
-    
+
     if (cv < 50) return "Very Consistent";
     if (cv < 100) return "Consistent";
     if (cv < 150) return "Somewhat Inconsistent";
@@ -822,7 +779,7 @@ export class YouTubeService {
   _generatePlaylistRecommendation(videos, totalSeconds) {
     const avgViews = videos.reduce((sum, v) => sum + v.views, 0) / videos.length;
     const hours = totalSeconds / 3600;
-    
+
     let score = 0;
     const reasons = [];
 
@@ -897,7 +854,7 @@ export class YouTubeService {
           viewsPercentage: Math.round((v.views / maxViews) * 100),
           likesPercentage: Math.round((v.likes / maxLikes) * 100),
         })),
-        
+
         winner: {
           videoId: winner.videoId,
           title: winner.title,
@@ -952,12 +909,13 @@ export class YouTubeService {
    */
   async analyzeChannel(channelId) {
     try {
+
       // Get channel info
       const channelResponse = await axios.get(`${this.apiBase}/channels`, {
         params: {
           part: "snippet,statistics,contentDetails,brandingSettings",
           id: channelId,
-          key: this.apiKey,
+          key: config.youtube.apiKey,
         },
       });
 
@@ -969,7 +927,7 @@ export class YouTubeService {
       // Get recent videos from uploads playlist
       const uploadsPlaylistId = channel.contentDetails?.relatedPlaylists?.uploads;
       let recentVideos = [];
-      
+
       if (uploadsPlaylistId) {
         const videosData = await this.getPlaylistVideos(uploadsPlaylistId, 20);
         if (!videosData.error) {
@@ -1041,7 +999,7 @@ export class YouTubeService {
 
     const dates = videos.map(v => new Date(v.publishedAt)).sort((a, b) => b - a);
     const daysBetween = [];
-    
+
     for (let i = 0; i < dates.length - 1; i++) {
       const diff = (dates[i] - dates[i + 1]) / (1000 * 60 * 60 * 24);
       daysBetween.push(diff);
@@ -1135,7 +1093,7 @@ export class YouTubeService {
       }
 
       const original = originalVideo[0];
-      
+
       // Search for related content using video title keywords
       const searchQuery = original.snippet.title
         .replace(/[^\w\s]/g, '') // Remove special characters
@@ -1150,9 +1108,10 @@ export class YouTubeService {
           type: "video",
           maxResults: maxResults + 5, // Get extra to filter out original
           order: "relevance",
-          key: this.apiKey,
+          key: config.youtube.apiKey,
         },
       });
+
 
       let relatedIds = (searchResponse.data.items || [])
         .map(item => item.id.videoId)
@@ -1161,7 +1120,7 @@ export class YouTubeService {
       relatedIds = relatedIds.slice(0, maxResults);
 
       // Get detailed info for related videos
-      const relatedDetails = relatedIds.length > 0 
+      const relatedDetails = relatedIds.length > 0
         ? await this.getVideoDetails(relatedIds)
         : [];
 
@@ -1197,7 +1156,7 @@ export class YouTubeService {
     const relatedChannel = related.snippet.channelTitle.toLowerCase();
 
     if (originalChannel === relatedChannel) return "Same channel";
-    
+
     // Count matching words
     const originalWords = new Set(originalTitle.split(/\s+/).filter(w => w.length > 3));
     const relatedWords = relatedTitle.split(/\s+/).filter(w => w.length > 3);

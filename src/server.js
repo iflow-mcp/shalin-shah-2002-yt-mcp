@@ -19,7 +19,7 @@ import {
   GetPromptRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { LearningPathController } from "./controllers/learningPathController.js";
-import { YouTubeController } from "./controllers/youtubeController.js";
+import { YouTubeController } from "./controllers/youTubeController.js";
 import { SmartLearningController } from "./controllers/smartLearningController.js";
 import { config, setApiKey, hasApiKey, getApiKey } from "./config/config.js";
 import { PromptManager } from "./prompts/promptManager.js";
@@ -574,6 +574,7 @@ export class MCPServer {
               required: ["apiKey"],
             },
           },
+
           {
             name: "check_api_status",
             description:
@@ -724,6 +725,8 @@ export class MCPServer {
         case "get_available_paths":
           result = this.learningPathController.getAvailablePaths();
           break;
+
+
 
         // ========================================
         // SMART LEARNING TOOLS
