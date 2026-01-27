@@ -35,13 +35,13 @@ export const config = {
     defaultMaxResults: 5,
     minViews: 1000,
   },
-  
+
   server: {
     name: "learnflow-ai",
     version: "2.0.0",
     description: "Your AI-Powered Learning Companion | Learn. Build. Play.",
   },
-  
+
   learning: {
     defaultLevel: "beginner",
     availableLevels: ["beginner", "intermediate", "advanced"],
