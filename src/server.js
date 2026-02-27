@@ -19,7 +19,7 @@ import {
   GetPromptRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { LearningPathController } from "./controllers/learningPathController.js";
-import { YouTubeController } from "./controllers/youTubeController.js";
+import { YouTubeController } from "./controllers/youtubeController.js";
 import { SmartLearningController } from "./controllers/smartLearningController.js";
 import { config, setApiKey, hasApiKey, getApiKey } from "./config/config.js";
 import { PromptManager } from "./prompts/promptManager.js";
